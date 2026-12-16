@@ -27,6 +27,11 @@ jobs:
           test -n "$TAG"
           git clone --recursive --depth 1 --shallow-submodules --branch "$TAG" $URL src
 
+      - name: Disable view-once bypass
+        run: |
+          sed -i 's/keepOnce = p.getBoolean("keepOnce", true);/keepOnce = false;/' HoneyMod.java
+          sed -i 's/case "keepOnce": keepOnce = value; break;/case "keepOnce": keepOnce = false; break;/' HoneyMod.java
+
       - name: Apply mod
         run: python3 apply_honey_mod.py src
 
@@ -55,6 +60,11 @@ jobs:
           ./patch_ffmpeg.sh
           ./patch_boringssl.sh
           ./build_boringssl.sh
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
 
       - name: Build APK
         working-directory: src
