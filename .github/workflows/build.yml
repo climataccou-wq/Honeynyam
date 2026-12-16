@@ -1,76 +1,33 @@
-name: Build Honey APK
+name: Sign Honey APK
 on: workflow_dispatch
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
-  build:
+  sign:
     runs-on: ubuntu-22.04
-    timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.21'
-
-      - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build yasm nasm cmake
-
-      - name: Download Telegram-FOSS
-        run: |
-          URL=https://github.com/Telegram-FOSS-Team/Telegram-FOSS.git
-          TAG=$(git ls-remote --tags --refs $URL 'v10.14.3*' | sed 's#.*refs/tags/##' | sort -V | tail -1)
-          test -n "$TAG"
-          git clone --recursive --depth 1 --shallow-submodules --branch "$TAG" $URL src
-
-      - name: Disable view-once bypass
-        run: |
-          sed -i 's/keepOnce = p.getBoolean("keepOnce", true);/keepOnce = false;/' HoneyMod.java
-          sed -i 's/case "keepOnce": keepOnce = value; break;/case "keepOnce": keepOnce = false; break;/' HoneyMod.java
-
-      - name: Apply mod
-        run: python3 apply_honey_mod.py src
-
-      - name: API keys
+      - name: Download built APK
         env:
-          API_ID: ${{ secrets.API_ID }}
-          API_HASH: ${{ secrets.API_HASH }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test -n "$API_ID" && test -n "$API_HASH"
-          printf 'APP_ID = %s\nAPP_HASH = %s\n' "$API_ID" "$API_HASH" > src/API_KEYS
+          ID=$(gh run list -R $GITHUB_REPOSITORY --workflow=build.yml --status=success --limit 1 --json databaseId -q '.[0].databaseId')
+          test -n "$ID"
+          gh run download "$ID" -R $GITHUB_REPOSITORY -n honey-apk -D in
 
-      - name: NDK
+      - name: Sign
         run: |
-          VER=$(grep -rhoP "ndkVersion\s*=?\s*['\"]\K[0-9.]+" src/TMessagesProj/build.gradle | head -1)
-          test -n "$VER"
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;$VER" > /dev/null
-          echo "NDK=$ANDROID_HOME/ndk/$VER" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$VER" >> $GITHUB_ENV
-
-      - name: Native libraries
-        working-directory: src/TMessagesProj/jni
-        run: |
-          export NINJA_PATH=$(which ninja)
-          ./build_libvpx_clang.sh
-          ./build_ffmpeg_clang.sh
-          ./patch_ffmpeg.sh
-          ./patch_boringssl.sh
-          ./build_boringssl.sh
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '11'
-
-      - name: Build APK
-        working-directory: src
-        run: ./gradlew :TMessagesProj_App:assembleAfatRelease
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          APK=$(find in -name '*.apk' | head -1)
+          test -n "$APK"
+          keytool -genkeypair -keystore honey.jks -storepass honey123 -keypass honey123 -alias honey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Honey"
+          $BT/zipalign -p -f 4 "$APK" aligned.apk
+          $BT/apksigner sign --ks honey.jks --ks-pass pass:honey123 --out honey.apk aligned.apk
+          $BT/apksigner verify honey.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: honey-apk
-          path: src/**/outputs/apk/**/*.apk
+          name: honey-signed
+          path: honey.apk
